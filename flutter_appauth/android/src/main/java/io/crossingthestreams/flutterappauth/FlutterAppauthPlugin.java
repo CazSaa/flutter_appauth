@@ -1,6 +1,7 @@
 package io.crossingthestreams.flutterappauth;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -47,6 +48,7 @@ public class FlutterAppauthPlugin
     implements FlutterPlugin,
         MethodCallHandler,
         PluginRegistry.ActivityResultListener,
+        PluginRegistry.NewIntentListener,
         ActivityAware {
   private static final String AUTHORIZE_AND_EXCHANGE_CODE_METHOD = "authorizeAndExchangeCode";
   private static final String AUTHORIZE_METHOD = "authorize";
@@ -76,6 +78,8 @@ public class FlutterAppauthPlugin
       "Failed to authorize: Null intent received";
   private static final String NO_BROWSER_AVAILABLE_ERROR_FORMAT =
       "Failed to authorize: No suitable browser is available";
+
+  private static final String KEY_REQUEST_CODE = "requestCode";
 
   private final int RC_AUTH_EXCHANGE_CODE = 65030;
   private final int RC_AUTH = 65031;
@@ -110,6 +114,7 @@ public class FlutterAppauthPlugin
   @Override
   public void onAttachedToActivity(ActivityPluginBinding binding) {
     binding.addActivityResultListener(this);
+    binding.addOnNewIntentListener(this);
     mainActivity = binding.getActivity();
   }
 
@@ -121,6 +126,7 @@ public class FlutterAppauthPlugin
   @Override
   public void onReattachedToActivityForConfigChanges(ActivityPluginBinding binding) {
     binding.addActivityResultListener(this);
+    binding.addOnNewIntentListener(this);
     mainActivity = binding.getActivity();
   }
 
@@ -460,10 +466,19 @@ public class FlutterAppauthPlugin
     AuthorizationService authorizationService = getAuthorizationService();
 
     try {
-      Intent authIntent =
-          authorizationService.getAuthorizationRequestIntent(authRequestBuilder.build());
-      mainActivity.startActivityForResult(
-          authIntent, exchangeCode ? RC_AUTH_EXCHANGE_CODE : RC_AUTH);
+      int requestCode = exchangeCode ? RC_AUTH_EXCHANGE_CODE : RC_AUTH;
+
+      Intent completionIntent = new Intent(applicationContext, mainActivity.getClass());
+      completionIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      completionIntent.putExtra(KEY_REQUEST_CODE, requestCode);
+
+      Intent cancelIntent = new Intent(applicationContext, mainActivity.getClass());
+      cancelIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      cancelIntent.putExtra(KEY_REQUEST_CODE, requestCode);
+
+      authorizationService.performAuthorizationRequest(authRequestBuilder.build(),
+              PendingIntent.getActivity(applicationContext, 0, completionIntent, PendingIntent.FLAG_MUTABLE),
+              PendingIntent.getActivity(applicationContext, 0, cancelIntent, PendingIntent.FLAG_MUTABLE));
     } catch (ActivityNotFoundException ex) {
       finishWithError(NO_BROWSER_AVAILABLE_ERROR_CODE, NO_BROWSER_AVAILABLE_ERROR_FORMAT, ex);
     }
@@ -654,6 +669,21 @@ public class FlutterAppauthPlugin
     }
     final Throwable cause = ex.getCause();
     return cause != null ? cause.getMessage() : null;
+  }
+
+  @Override
+  public boolean onNewIntent(@NonNull Intent intent) {
+    if (pendingOperation == null) {
+      return false;
+    }
+    int requestCode = intent.getIntExtra(KEY_REQUEST_CODE, -1);
+    if (requestCode == RC_AUTH_EXCHANGE_CODE || requestCode == RC_AUTH) {
+      final AuthorizationResponse authResponse = AuthorizationResponse.fromIntent(intent);
+      AuthorizationException ex = AuthorizationException.fromIntent(intent);
+      processAuthorizationData(authResponse, ex, requestCode == RC_AUTH_EXCHANGE_CODE);
+      return true;
+    }
+    return false;
   }
 
   @Override
